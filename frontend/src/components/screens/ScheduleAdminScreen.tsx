@@ -11,6 +11,26 @@ import type { ScheduleData, ScheduleEditorUser, ScheduleEvent, ScheduleException
 
 type EditorTab = 'weekly' | 'exceptions' | 'poster' | 'day';
 
+function changedEntries<T extends { id: string; locationId: string }>(
+  saved: T[],
+  draft: T[],
+  locationId: string,
+  label: (entry: T) => string,
+) {
+  const previous = new Map(saved.filter(entry => entry.locationId === locationId).map(entry => [entry.id, entry]));
+  const changes = [];
+  for (const entry of draft.filter(entry => entry.locationId === locationId)) {
+    const original = previous.get(entry.id);
+    previous.delete(entry.id);
+    if (!original) changes.push({ id: entry.id, action: 'Добавлено', label: label(entry) });
+    else if (JSON.stringify(original) !== JSON.stringify(entry)) {
+      changes.push({ id: entry.id, action: 'Изменено', label: label(entry) });
+    }
+  }
+  for (const entry of previous.values()) changes.push({ id: entry.id, action: 'Удалено', label: label(entry) });
+  return changes;
+}
+
 interface EditorForm {
   id: string;
   replacesEventId: string;
@@ -54,12 +74,12 @@ const emptyForm: EditorForm = {
 export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEditorUser; onLogout: () => Promise<void> | void }) {
   const { data, source, error, refresh, save } = useSchedule(30000);
   const [draft, setDraft] = useState<ScheduleData | null>(null);
+  const [savedDraft, setSavedDraft] = useState<ScheduleData | null>(null);
   const [tab, setTab] = useState<EditorTab>('weekly');
   const locationId = session.locationId;
   const isTestSession = session.isTest === true || locationId === 'test';
   const [form, setForm] = useState<EditorForm>(emptyForm);
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [scheduleAction, setScheduleAction] = useState<'save' | 'refresh' | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [serverInfo, setServerInfo] = useState<ScheduleServerInfo | null>(null);
   const [siteSettings, setSiteSettings] = useState<SiteSyncSettings | null>(null);
@@ -68,6 +88,18 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
   const [siteComplexCode, setSiteComplexCode] = useState('');
   const [siteToken, setSiteToken] = useState('');
   const [siteBusy, setSiteBusy] = useState(false);
+  const saving = scheduleAction === 'save';
+  const busy = scheduleAction !== null || siteBusy;
+  const changes = useMemo(() => {
+    if (!draft || !savedDraft) return [];
+    return [
+      ...changedEntries(savedDraft.weeklyEvents, draft.weeklyEvents, locationId, entry => `${entry.time} · ${entry.title}`),
+      ...changedEntries(savedDraft.exceptions, draft.exceptions, locationId, entry => [entry.date, entry.time, entry.title].filter(Boolean).join(' · ')),
+      ...changedEntries(savedDraft.monthlyPosters, draft.monthlyPosters, locationId, entry => `Афиша за ${entry.month}`),
+    ];
+  }, [draft, savedDraft, locationId]);
+  const dirty = changes.length > 0;
+  const publishLabel = siteBusy ? 'Отправляем…' : dirty ? 'Сохранить и отправить на сайт' : 'Отправить на сайт';
 
   useEffect(() => {
     if (!dirty) return;
@@ -79,7 +111,8 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
   useEffect(() => {
     if (data && !draft) {
       const initialize = window.setTimeout(() => {
-        setDraft(structuredClone(data));
+        setSavedDraft(data);
+        setDraft(data);
       }, 0);
       return () => window.clearTimeout(initialize);
     }
@@ -213,7 +246,6 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
       };
       return { ...current, exceptions: [...current.exceptions.filter(eventItem => eventItem.id !== id), item] };
     });
-    setDirty(true);
     setNotice({ tone: 'success', text: form.id ? 'Событие обновлено в черновике.' : 'Событие добавлено в черновик.' });
     resetForm();
   };
@@ -267,30 +299,53 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
       weeklyEvents: kind === 'weekly' ? current.weeklyEvents.filter(item => item.id !== id) : current.weeklyEvents,
       exceptions: kind === 'exceptions' ? current.exceptions.filter(item => item.id !== id) : current.exceptions,
     } : current);
-    setDirty(true);
     if (form.id === id) resetForm();
   };
 
-  const saveChanges = async () => {
-    setSaving(true);
+  const acceptSavedSchedule = (schedule: ScheduleData) => {
+    setSavedDraft(schedule);
+    setDraft(schedule);
+  };
+
+  const saveChanges = async (beforePublish = false) => {
+    setScheduleAction('save');
     try {
       const result = await save(draft);
-      setDraft(structuredClone(result.data));
-      setDirty(false);
-      setNotice({ tone: result.synced ? 'success' : 'warning', text: result.message });
+      if (beforePublish && !result.synced) {
+        setNotice({ tone: 'error', text: 'Сервер расписания не подтвердил сохранение. Правки остались в редакторе. Повторите сохранение после подключения.' });
+        return null;
+      }
+      acceptSavedSchedule(result.data);
+      if (!beforePublish) setNotice({ tone: result.synced ? 'success' : 'warning', text: result.message });
+      return result.data;
     } catch (reason) {
-      setNotice({ tone: 'error', text: reason instanceof Error ? reason.message : 'Не удалось сохранить расписание.' });
+      const message = reason instanceof Error ? reason.message : 'Не удалось сохранить расписание.';
+      setNotice({ tone: 'error', text: `${message} Правки остались в редакторе.` });
+      return null;
     } finally {
-      setSaving(false);
+      setScheduleAction(null);
     }
   };
 
   const discardChanges = () => {
-    if (!data) return;
-    setDraft(structuredClone(data));
-    setDirty(false);
+    if (!savedDraft) return;
+    setDraft(savedDraft);
     resetForm();
     setNotice({ tone: 'warning', text: 'Локальные правки отменены.' });
+  };
+
+  const refreshSchedule = async () => {
+    setScheduleAction('refresh');
+    try {
+      const latest = await refresh();
+      if (latest?.source !== 'server') {
+        setNotice({ tone: 'warning', text: 'Сервер расписания недоступен. Текущая версия остаётся в редакторе.' });
+        return;
+      }
+      if (!dirty) acceptSavedSchedule(latest.data);
+    } finally {
+      setScheduleAction(null);
+    }
   };
 
   const downloadBackup = () => {
@@ -337,12 +392,12 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
   };
 
   const publishToSite = async () => {
-    if (dirty) {
-      setNotice({ tone: 'warning', text: 'Сначала сохраните изменения расписания, затем отправьте их на сайт.' });
-      return;
-    }
+    if (busy) return;
     setSiteBusy(true);
+    setNotice(null);
     try {
+      const schedule = dirty ? await saveChanges(true) : draft;
+      if (!schedule) return;
       if (siteToken || !siteSettings?.hasToken || siteSettings.endpoint !== siteEndpoint || siteSettings.authMode !== siteAuthMode || siteSettings.complexCode !== siteComplexCode) {
         const saved = await saveSiteSyncSettings({
           locationId,
@@ -354,7 +409,7 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
         setSiteSettings(saved);
         setSiteToken('');
       }
-      const result = await publishScheduleToSite(locationId);
+      const result = await publishScheduleToSite(locationId, schedule.revision);
       setSiteSettings(current => current ? {
         ...current,
         lastPublishedAt: result.publishedAt,
@@ -362,7 +417,8 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
       } : current);
       setNotice({ tone: 'success', text: `Сайт обновлён: отправлено ${result.imported} событий.` });
     } catch (reason) {
-      setNotice({ tone: 'error', text: reason instanceof Error ? reason.message : 'Не удалось отправить расписание на сайт.' });
+      const message = reason instanceof Error ? reason.message : 'Не удалось отправить расписание на сайт.';
+      setNotice({ tone: 'error', text: dirty ? `Расписание сохранено в программе. ${message}` : message });
     } finally {
       setSiteBusy(false);
     }
@@ -373,8 +429,7 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
     setSiteBusy(true);
     try {
       const saved = await loadScheduleFromSite(locationId, draft.revision);
-      setDraft(structuredClone(saved));
-      setDirty(false);
+      acceptSavedSchedule(saved);
       await refresh();
       setNotice({ tone: 'success', text: 'Актуальное расписание загружено с сайта. Теперь можно вносить и отправлять изменения.' });
     } catch (reason) {
@@ -413,10 +468,10 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
             <div><small>{isTestSession ? 'Изолированный тестовый режим' : 'Вы вошли в комплекс'}</small><strong>{activeLocation?.name ?? (locationId === '1' ? 'Термбург Москва' : 'Термбург Зеленогорск')}</strong></div>
           </div>
           <div className="schedule-admin__toolbar-actions">
-            {!isTestSession && locationId === '2' && <button type="button" className="schedule-admin-secondary" disabled={siteBusy || saving} onClick={() => void loadFromSite()}><Download size={17} />Загрузить с сайта</button>}
+            {!isTestSession && locationId === '2' && <button type="button" className="schedule-admin-secondary" disabled={busy} onClick={() => void loadFromSite()}><Download size={17} />Загрузить с сайта</button>}
             <button type="button" className="schedule-admin-secondary" onClick={downloadBackup}><Download size={17} />JSON-копия</button>
-            <button type="button" className="schedule-admin-secondary" onClick={() => void refresh()}><RefreshCcw size={17} />Обновить</button>
-            <button type="button" className="schedule-admin-secondary schedule-admin-logout" onClick={() => void logout()}><LogOut size={17} />Выйти</button>
+            <button type="button" className="schedule-admin-secondary" disabled={busy} onClick={() => void refreshSchedule()}><RefreshCcw size={17} />Обновить</button>
+            <button type="button" className="schedule-admin-secondary schedule-admin-logout" disabled={busy} onClick={() => void logout()}><LogOut size={17} />Выйти</button>
           </div>
         </section>
 
@@ -439,8 +494,8 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
             <label className="schedule-admin-field"><span>Код комплекса (необязательно)</span><input type="text" value={siteComplexCode} onChange={event => setSiteComplexCode(event.target.value)} placeholder="Например: moscow" /></label>
             <label className="schedule-admin-field"><span>Токен сайта</span><input type="password" value={siteToken} onChange={event => setSiteToken(event.target.value)} placeholder={siteSettings?.hasToken ? `Сохранён ${siteSettings.tokenHint} · введите только для замены` : 'Вставьте токен от программиста'} autoComplete="new-password" /></label>
             <div className="schedule-site-sync__actions">
-              <button type="button" className="schedule-admin-secondary" onClick={() => void persistSiteSettings()} disabled={siteBusy}><Save size={17} />Сохранить подключение</button>
-              <button type="button" className="schedule-admin-primary" onClick={() => void publishToSite()} disabled={siteBusy || dirty}><Send size={17} />{siteBusy ? 'Подождите…' : 'Отправить расписание на сайт'}</button>
+              <button type="button" className="schedule-admin-secondary" onClick={() => void persistSiteSettings()} disabled={busy}><Save size={17} />Сохранить подключение</button>
+              <button type="button" className="schedule-admin-primary" onClick={() => void publishToSite()} disabled={busy}><Send size={17} />{publishLabel}</button>
             </div>
             <p>Передаётся полный массив опубликованных событий выбранного комплекса. Новая отправка заменяет расписание на сайте.</p>
           </div>
@@ -475,15 +530,7 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
           </section>
         )}
 
-        {notice && (
-          <div className={`schedule-admin-notice schedule-admin-notice--${notice.tone}`} role="status">
-            {notice.tone === 'success' ? <Check size={18} /> : notice.tone === 'error' ? <X size={18} /> : <WifiOff size={18} />}
-            <span>{notice.text}</span>
-            <button type="button" onClick={() => setNotice(null)} aria-label="Закрыть уведомление"><X size={16} /></button>
-          </div>
-        )}
-
-        <div className={`schedule-admin__workspace ${tab === 'poster' ? 'schedule-admin__workspace--poster' : tab === 'day' ? 'schedule-admin__workspace--day' : ''}`}>
+        <div inert={busy} className={`schedule-admin__workspace ${tab === 'poster' ? 'schedule-admin__workspace--poster' : tab === 'day' ? 'schedule-admin__workspace--day' : ''}`}>
           <section className="schedule-admin-editor">
             <div className="schedule-admin-tabs" role="tablist" aria-label="Разделы расписания">
               <button type="button" role="tab" aria-selected={tab === 'weekly'} className={tab === 'weekly' ? 'is-active' : ''} onClick={() => { setTab('weekly'); resetForm(); }}>Обычная неделя</button>
@@ -496,8 +543,8 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
               activeLocation ? <DayReplacementEditor
                 data={draft}
                 location={activeLocation}
-                readOnly={saving}
-                onChange={next => { setDraft(next); setDirty(true); }}
+                readOnly={busy}
+                onChange={setDraft}
                 onNotice={setNotice}
                 onOpenExceptions={date => { setTab('exceptions'); setForm({ ...emptyForm, date }); }}
               /> : <ScheduleError message="Комплекс не найден." />
@@ -507,7 +554,6 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
                 posters={draft.monthlyPosters}
                 onChange={monthlyPosters => {
                   setDraft(current => current ? { ...current, monthlyPosters } : current);
-                  setDirty(true);
                 }}
                 onNotice={setNotice}
               /> : <ScheduleError message="Комплекс не найден." />
@@ -580,10 +626,29 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
       </main>
 
       <footer className="schedule-admin-savebar">
-        <div className="schedule-admin-savebar__status"><span className={dirty ? 'is-dirty' : ''} /><strong>{dirty ? 'Есть несохранённые изменения' : 'Все изменения сохранены'}</strong><small>Версия {draft.revision} · {new Date(draft.updatedAt).toLocaleString('ru-RU')}</small></div>
+        {notice && (
+          <div className={`schedule-admin-notice schedule-admin-notice--${notice.tone} schedule-admin-savebar__notice`} role={notice.tone === 'error' ? 'alert' : 'status'}>
+            {notice.tone === 'success' ? <Check size={18} /> : notice.tone === 'error' ? <X size={18} /> : <WifiOff size={18} />}
+            <span>{notice.text}</span>
+            <button type="button" onClick={() => setNotice(null)} aria-label="Закрыть уведомление"><X size={16} /></button>
+          </div>
+        )}
+        <div className="schedule-admin-savebar__status">
+          <span className={dirty ? 'is-dirty' : ''} />
+          {dirty ? (
+            <details className="schedule-admin-savebar__changes">
+              <summary>Несохранённые изменения ({changes.length})</summary>
+              <ul>
+                {changes.map(change => <li key={`${change.id}-${change.label}`}><b>{change.action}</b> {change.label}</li>)}
+              </ul>
+              <p>Печать и экраны обновятся после сохранения в программе.</p>
+            </details>
+          ) : <strong>Все изменения сохранены</strong>}
+          <small>Последнее сохранение · версия {draft.revision} · {new Date(draft.updatedAt).toLocaleString('ru-RU')}</small>
+        </div>
         <div className="schedule-admin-savebar__actions">
-          {!isTestSession && <button type="button" className="schedule-admin-secondary schedule-admin-savebar__publish" onClick={() => void publishToSite()} disabled={siteBusy || dirty}><Send size={19} />{siteBusy ? 'Отправляем…' : 'Отправить на сайт'}</button>}
-          <button type="button" className="schedule-admin-primary" onClick={() => void saveChanges()} disabled={!dirty || saving}><Save size={19} />{saving ? 'Сохраняем…' : 'Сохранить и показать всем'}</button>
+          {!isTestSession && <button type="button" className="schedule-admin-secondary schedule-admin-savebar__publish" onClick={() => void publishToSite()} disabled={busy}><Send size={19} />{publishLabel}</button>}
+          <button type="button" className="schedule-admin-primary" onClick={() => void saveChanges()} disabled={!dirty || busy}><Save size={19} />{saving ? 'Сохраняем…' : 'Сохранить в программе'}</button>
         </div>
       </footer>
     </div>

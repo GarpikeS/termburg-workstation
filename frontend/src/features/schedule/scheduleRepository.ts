@@ -263,14 +263,14 @@ export function saveSiteSyncSettings(
   });
 }
 
-export function publishScheduleToSite(locationId: string, adminToken?: string) {
+export function publishScheduleToSite(locationId: string, scheduleRevision: number, adminToken?: string) {
   return apiJson<SiteSyncPublishResult>('/api/site-sync/publish', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       ...(adminToken ? { Authorization: `Bearer ${adminToken}` } : {}),
     },
-    body: JSON.stringify({ locationId }),
+    body: JSON.stringify({ locationId, scheduleRevision }),
   }, 30000);
 }
 
