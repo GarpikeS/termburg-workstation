@@ -44,8 +44,9 @@ if (withoutGenerated) {
   const adminChunk = archiveFiles.find(fileName => /\/frontend\/build\/assets\/ScheduleAdminAccessScreen-.*\.js$/.test(fileName));
   if (!adminChunk) throw new Error('Schedule editor bundle missing from the package.');
   const editor = extractFile(archivePath, adminChunk.slice(1).split('/').join(path.sep)).toString('utf8');
-  const service = extractFile(archivePath, 'server/schedule-service.mjs').toString('utf8');
-  if (!editor.includes('Замена дня') || !editor.includes('replacesEventId') || !service.includes('validateScheduleItems(saved)')) {
+  const service = extractFile(archivePath, path.join('server', 'schedule-service.mjs')).toString('utf8');
+  const validatesSavedSchedule = /\bvalidateScheduleItems\(saved(?:,\s*locationId)?\)/.test(service);
+  if (!editor.includes('Замена дня') || !editor.includes('replacesEventId') || !validatesSavedSchedule) {
     throw new Error('Public Workstation update is missing the date replacement editor or validation.');
   }
   console.log('Workstation package audit passed: public update has no generated credentials or test files.');
