@@ -3100,6 +3100,42 @@
   box-shadow: 0 0 0 0.3rem rgba(240, 191, 105, 0.12);
 }
 
+.schedule-admin-savebar__notice {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 0.5rem);
+  left: 0;
+  margin: 0;
+}
+
+.schedule-admin-savebar__changes {
+  min-width: 0;
+}
+
+.schedule-admin-savebar__changes summary {
+  cursor: pointer;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.schedule-admin-savebar__changes ul {
+  max-height: min(12rem, 26vh);
+  margin: 0.5rem 0 0;
+  padding: 0 0 0 1rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 0.75rem;
+}
+
+.schedule-admin-savebar__changes li + li {
+  margin-top: 0.25rem;
+}
+
+.schedule-admin-savebar__changes p {
+  margin: 0.5rem 0 0;
+  font-size: 0.75rem;
+}
+
 .schedule-admin-savebar__actions {
   display: flex;
   align-items: center;

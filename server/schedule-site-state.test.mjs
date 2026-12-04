@@ -89,7 +89,10 @@ test('loading, publishing and concurrent stale saves enforce baseline and preser
     const put=body=>fetch(origin+'/api/schedule',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const draft={...data,baseRevision:data.revision,revision:data.revision+1};draft.weeklyEvents.find(e=>e.locationId==='2').title='Правка';
     const parallel=await Promise.all([put(draft),put(draft)]);assert.deepEqual(parallel.map(r=>r.status).sort(),[200,409]);
-    const publish=await post('/api/site-sync/publish',{locationId:'2'});assert.equal(publish.status,200);assert.equal(writes,1);
+    const stale=await post('/api/site-sync/publish',{locationId:'2',scheduleRevision:data.revision});
+    assert.equal(stale.status,409);
+    assert.equal(writes,0);
+    const publish=await post('/api/site-sync/publish',{locationId:'2',scheduleRevision:draft.revision});assert.equal(publish.status,200);assert.equal(writes,1);
     assert.equal(JSON.parse(await readFile(settingsFile)).locations['2'].lastRemoteRevision,state.revision);
     state.revision='c'.repeat(64);
     const currentBytes=await readFile(dataFile,'utf8');

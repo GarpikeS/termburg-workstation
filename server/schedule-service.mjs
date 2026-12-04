@@ -311,9 +311,12 @@ export function createScheduleService(options) {
     return next;
   }
 
-  async function publishScheduleToSite(locationId) {
+  async function publishScheduleToSite(locationId, expectedRevision) {
     const schedule = await readSchedule();
     if (!getLocation(schedule, locationId)) throw new Error('LOCATION_NOT_FOUND');
+    if (expectedRevision !== undefined && schedule.revision !== expectedRevision) {
+      throw new Error('SCHEDULE_REVISION_CHANGED');
+    }
     const store = await readSiteSyncStore();
     const settings = normalizeWordPressSyncSettings(
       store.locations[locationId],
@@ -723,10 +726,14 @@ export function createScheduleService(options) {
           return;
         }
         try {
-          sendJson(response, 200, await serializeWrite(() => publishScheduleToSite(locationId)));
+          sendJson(response, 200, await serializeWrite(() => publishScheduleToSite(locationId, input.scheduleRevision)));
         } catch (error) {
           if (error?.message === 'LOCATION_NOT_FOUND') {
             sendJson(response, 404, { error: 'Комплекс не найден.' });
+            return;
+          }
+          if (error?.message === 'SCHEDULE_REVISION_CHANGED') {
+            sendJson(response, 409, { error: 'Расписание изменилось перед отправкой. Нажмите «Обновить» и проверьте последнюю версию.' });
             return;
           }
           if (typeof error?.message === 'string' && error.message.startsWith('Отправка на сайт остановлена:')) {
