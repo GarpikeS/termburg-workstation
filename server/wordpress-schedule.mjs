@@ -52,7 +52,7 @@ function isClosedWordPressEvent(item) {
   return item.closed === true || item.sanitaryDay === true || item.type === 'closed';
 }
 
-function dateKeyInTimeZone(now, timeZone = 'Europe/Moscow') {
+export function dateKeyInTimeZone(now, timeZone = 'Europe/Moscow') {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
@@ -63,7 +63,7 @@ function dateKeyInTimeZone(now, timeZone = 'Europe/Moscow') {
   return `${value('year')}-${value('month')}-${value('day')}`;
 }
 
-function locationTimeZone(schedule, locationId) {
+export function locationTimeZone(schedule, locationId) {
   const location = Array.isArray(schedule?.locations)
     ? schedule.locations.find(item => item.id === locationId)
     : null;

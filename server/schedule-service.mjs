@@ -2,11 +2,14 @@ import { createServer } from 'node:http';
 import { promises as fs } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { createScheduleAuth } from './schedule-auth.mjs';
 import { loadRemoteScheduleState, matchesSiteSchedule, importSiteSchedule } from './schedule-site-state.mjs';
 import {
   buildWordPressImportHeaders,
   buildWordPressSchedulePayload,
+  dateKeyInTimeZone,
+  locationTimeZone,
   normalizeWordPressSyncSettings,
   validateWordPressScheduleBeforePublish,
   validateWordPressImportResponse,
@@ -89,29 +92,65 @@ export function normalizeScheduleLocationTimezones(schedule) {
   };
 }
 
-// Validate the new replacement contract without changing legacy ordinary/closure records.
-export function validateScheduleItems(schedule) {
+function replacementDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T12:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? date : null;
+}
+
+function hasOriginalOccurrence(schedule, item, date) {
+  const weekday = date.getUTCDay() || 7;
+  return schedule.weeklyEvents.some(event => event.id === item.replacesEventId && event.locationId === item.locationId
+    && Array.isArray(event.daysOfWeek) && event.daysOfWeek.includes(weekday) && (!item.published || event.published));
+}
+
+function validReplacementDetails(item) {
+  const validTime = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+  return typeof item.title === 'string' && item.title.trim() && item.title.length <= 500
+    && typeof item.venue === 'string' && item.venue.trim() && item.venue.length <= 500
+    && validTime(item.time) && (!item.endTime || validTime(item.endTime))
+    && ['free', 'paid'].includes(item.priceKind) && typeof item.published === 'boolean'
+    && (item.price === undefined || (Number.isFinite(item.price) && item.price >= 0));
+}
+
+function replacementLabel(item) {
+  const title = typeof item.title === 'string' ? item.title.trim().slice(0, 120) : '';
+  return `Замена «${title || 'без названия'}» за ${item.date}`;
+}
+
+// A past dated event still belongs to its day when its weekly template is retired or moved.
+export function preservePastReplacements(current, saved, locationId, now = new Date()) {
+  const previous = new Map(current.exceptions.map(item => [item.id, item]));
+  return saved.exceptions.map(item => {
+    if (typeof item.replacesEventId !== 'string' || !item.replacesEventId || (locationId && item.locationId !== locationId)
+      || !isDeepStrictEqual(previous.get(item.id), item)) return item;
+    const date = replacementDate(item.date);
+    if (!date || item.closed || item.sanitaryDay || !validReplacementDetails(item)
+      || hasOriginalOccurrence(saved, item, date)
+      || item.date >= dateKeyInTimeZone(now, locationTimeZone(current, item.locationId))) return item;
+    const historicalEvent = { ...item };
+    delete historicalEvent.replacesEventId;
+    return historicalEvent;
+  });
+}
+
+export function validateScheduleItems(schedule, locationId) {
   const replacements = new Set();
   for (const item of schedule.exceptions) {
-    if (item.replacesEventId === undefined) continue;
-    const validDate = typeof item.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item.date)
-      && Number.isFinite(Date.parse(`${item.date}T12:00:00Z`))
-      && new Date(`${item.date}T12:00:00Z`).toISOString().slice(0, 10) === item.date;
-    const validTime = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
-    const original = schedule.weeklyEvents.find(event => event.id === item.replacesEventId);
-    const weekday = new Date(`${item.date}T12:00:00Z`).getUTCDay() || 7;
-    const key = `${item.locationId}|${item.date}|${item.replacesEventId}`;
-    if (!validDate || typeof item.replacesEventId !== 'string' || !original || original.locationId !== item.locationId
-      || !original.daysOfWeek.includes(weekday) || item.closed || item.sanitaryDay
-      || (item.published && !original.published) || replacements.has(key)) {
-      return 'Проверьте замену: исходное событие должно проходить в этом комплексе в выбранную дату; на событие допускается одна замена.';
+    if (item.replacesEventId === undefined || (locationId && item.locationId !== locationId)) continue;
+    const date = replacementDate(item.date);
+    if (!date || typeof item.replacesEventId !== 'string' || !item.replacesEventId || item.closed || item.sanitaryDay) {
+      return `${replacementLabel(item)} содержит неподходящую дату или тип события. Проверьте «Особые даты».`;
     }
-    if (typeof item.title !== 'string' || !item.title.trim() || item.title.length > 500
-      || typeof item.venue !== 'string' || !item.venue.trim() || item.venue.length > 500
-      || !validTime(item.time) || (item.endTime && !validTime(item.endTime))
-      || !['free', 'paid'].includes(item.priceKind) || typeof item.published !== 'boolean'
-      || (item.price !== undefined && (!Number.isFinite(item.price) || item.price < 0))) {
-      return 'Проверьте название, время, место и стоимость замены.';
+    if (!hasOriginalOccurrence(schedule, item, date)) {
+      return `${replacementLabel(item)} требует исходного события в этом комплексе на выбранную дату. Проверьте «Особые даты».`;
+    }
+    const key = `${item.locationId}|${item.date}|${item.replacesEventId}`;
+    if (replacements.has(key)) {
+      return `${replacementLabel(item)} дублирует другую замену на эту дату. Проверьте «Особые даты».`;
+    }
+    if (!validReplacementDetails(item)) {
+      return `${replacementLabel(item)}. Проверьте название, время, место и стоимость.`;
     }
     replacements.add(key);
   }
@@ -647,7 +686,9 @@ export function createScheduleService(options) {
           sendJson(response, 409, { error: 'Потеряна связь замены с обычным событием. Обновите программу. Для отмены замены удалите её запись в «Особых датах».' });
           return;
         }
-        const validationError = validateScheduleItems(saved);
+        const locationId = access.user?.locationId;
+        saved.exceptions = preservePastReplacements(current, saved, locationId);
+        const validationError = validateScheduleItems(saved, locationId);
         if (validationError) { sendJson(response, 400, { error: validationError }); return; }
         if (testSession) await writeTestSchedule(saved);
         else await writeSchedule(saved);
@@ -669,7 +710,7 @@ export function createScheduleService(options) {
           const settings = normalizeWordPressSyncSettings(store.locations[locationId], WORDPRESS_SYNC_DEFAULTS_BY_LOCATION[locationId]);
           const state = await loadRemoteScheduleState(settings);
           const saved = importSiteSchedule(current, locationId, state);
-          const validationError = validateScheduleItems(saved);
+          const validationError = validateScheduleItems(saved, locationId);
           if (validationError) { sendJson(response, 400, { error: validationError }); return; }
           await fs.copyFile(resolvedDataFile, `${resolvedDataFile}.before-site-load-${Date.now()}.bak`).catch(error => { if (error.code !== 'ENOENT') throw error; });
           // Data first: a crash before the baseline update leaves a stale token and fails closed.
