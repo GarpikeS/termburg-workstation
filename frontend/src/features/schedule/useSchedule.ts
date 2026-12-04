@@ -14,7 +14,7 @@ export function useSchedule(pollMs = 15000) {
       setData(result.data);
       setSource(result.source);
       setError(null);
-      return result.data;
+      return result;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Ошибка загрузки расписания.');
       return null;

@@ -338,7 +338,11 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
     setScheduleAction('refresh');
     try {
       const latest = await refresh();
-      if (latest && !dirty) acceptSavedSchedule(latest);
+      if (latest?.source !== 'server') {
+        setNotice({ tone: 'warning', text: 'Сервер расписания недоступен. Текущая версия остаётся в редакторе.' });
+        return;
+      }
+      if (!dirty) acceptSavedSchedule(latest.data);
     } finally {
       setScheduleAction(null);
     }
