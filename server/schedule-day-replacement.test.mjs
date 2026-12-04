@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { startScheduleService } from './schedule-service.mjs';
+import { preservePastReplacements, startScheduleService, validateScheduleItems } from './schedule-service.mjs';
+import { buildWordPressSchedulePayload } from './wordpress-schedule.mjs';
 
 test('desktop accounts save date replacements without changing the other complex; legacy edits fail safely', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'tb-day-replacement-'));
@@ -52,4 +53,78 @@ test('desktop accounts save date replacements without changing the other complex
     await service?.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('changing the weekly schedule keeps past replacements as dated events and still protects future replacements', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'tb-archived-replacements-'));
+  const regular = { id: 'weekly-19', locationId: '2', daysOfWeek: [1, 2, 3, 4, 5, 6, 7],
+    time: '19:00', title: 'Обычное парение', venue: 'Парная', published: true, priceKind: 'paid', price: 200 };
+  const dated = (id, date) => ({
+    id, date, locationId: '2', replacesEventId: regular.id, title: id, time: '19:00',
+    venue: 'Парная', published: true, priceKind: 'free',
+  });
+  const past = dated('Октябрьское парение', '2026-10-17');
+  const next = dated('Будущее парение', '2099-10-18');
+  const other = { ...regular, id: 'moscow-weekly', locationId: '1' };
+  const seed = {
+    schemaVersion: 1, revision: 122, updatedAt: '2026-12-01T09:13:17.000Z',
+    locations: [{ id: '1', timezone: 'Europe/Moscow' }, { id: '2', timezone: 'Asia/Krasnoyarsk' }],
+    weeklyEvents: [other, regular, { ...regular, id: 'weekly-21', time: '21:00' }],
+    exceptions: [past, next], monthlyPosters: [],
+  };
+  const seedFile = path.join(root, 'seed.json');
+  const dataFile = path.join(root, 'schedule.json');
+  await writeFile(seedFile, JSON.stringify(seed));
+  let service;
+  try {
+    service = await startScheduleService({
+      staticRoot: root, seedFile, dataFile, host: '127.0.0.1', port: 0, localWritesOnly: true,
+      logger: { info() {}, error() {} },
+    });
+    const origin = `http://127.0.0.1:${service.port}`;
+    const put = value => fetch(origin + '/api/schedule', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...value, revision: 123, baseRevision: 122 }),
+    });
+    const draft = {
+      ...seed,
+      weeklyEvents: [other, { ...seed.weeklyEvents[2], time: '20:00' }],
+    };
+    const blocked = await put(draft);
+    assert.equal(blocked.status, 400);
+    assert.match((await blocked.json()).error, /Будущее парение.*2099-10-18/);
+
+    const reply = await put({ ...draft, exceptions: [past] });
+    assert.equal(reply.status, 200);
+    const saved = await reply.json();
+    const { replacesEventId, ...datedHistory } = past;
+    assert.deepEqual(saved.exceptions, [datedHistory]);
+    assert.deepEqual(saved.weeklyEvents, draft.weeklyEvents);
+    const payload = buildWordPressSchedulePayload(saved, '2');
+    assert.equal(payload.find(event => event.id === 'weekly-21').time, '20:00');
+    const archived = payload.find(event => event.date === past.date);
+    assert.equal(archived.title, past.title);
+    assert(!('replacesEventId' in archived));
+    assert.deepEqual((await fetch(origin + '/api/schedule').then(response => response.json())).exceptions, [datedHistory]);
+  } finally {
+    await service?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('historical conversion uses the complex clock and keeps explicit replacement edits strict', () => {
+  const now = new Date('2026-12-04T18:00:00Z');
+  const location = { id: '2', timezone: 'Asia/Krasnoyarsk' };
+  const weekly = { id: 'weekly', locationId: '2', daysOfWeek: [1, 2, 3, 4, 5, 6, 7], published: true };
+  const replacement = { id: 'past', date: '2026-12-04', replacesEventId: weekly.id,
+    locationId: '2', title: 'Замена', time: '18:00', venue: 'Парная', published: true, priceKind: 'free' };
+  const current = { locations: [location], weeklyEvents: [weekly], exceptions: [replacement] };
+  const draft = { ...current, weeklyEvents: [] };
+  const [archived] = preservePastReplacements(current, draft, '2', now);
+  assert(!('replacesEventId' in archived));
+  assert.deepEqual(preservePastReplacements(current, draft, '1', now), [replacement]);
+  assert.deepEqual(preservePastReplacements(current, draft, '2', new Date('2026-12-04T16:59:00Z')), [replacement]);
+  const edited = { ...draft, exceptions: [{ ...replacement, time: '18:30' }] };
+  assert.deepEqual(preservePastReplacements(current, edited, '2', now), edited.exceptions);
+  assert.match(validateScheduleItems(edited, '2'), /Замена.*2026-12-04.*исходного события/);
 });

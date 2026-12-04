@@ -39,6 +39,46 @@ function parseSchedule(raw: string | null) {
   }
 }
 
+export function restoreScheduleDraft(raw: string, saved: ScheduleData, locationId: string): ScheduleData {
+  const invalid = 'Выберите JSON-копию, скачанную из редактора расписания этого комплекса.';
+  let backup: unknown;
+  try {
+    backup = JSON.parse(raw);
+  } catch {
+    throw new Error(invalid);
+  }
+  if (!isScheduleData(backup) || !Array.isArray(backup.monthlyPosters)
+    || !backup.locations.some(location => location?.id === locationId)) throw new Error(invalid);
+  if (backup.revision !== saved.revision || backup.updatedAt !== saved.updatedAt) {
+    throw new Error('Копия сделана из другой сохранённой версии. Возьмите JSON-копию из нужного редактора.');
+  }
+  if ([...backup.weeklyEvents, ...backup.exceptions, ...backup.monthlyPosters]
+    .some(item => !item || typeof item.locationId !== 'string')) throw new Error(invalid);
+  const inLocation = <T extends { locationId: string }>(items: T[]) => items.filter(item => item.locationId === locationId);
+  const weekly = inLocation(backup.weeklyEvents);
+  const dated = inLocation(backup.exceptions);
+  const posters = inLocation(backup.monthlyPosters);
+  const validEvent = (item: ScheduleData['weeklyEvents'][number] | ScheduleData['exceptions'][number]) => (
+    typeof item.id === 'string' && item.id && typeof item.title === 'string'
+    && typeof item.time === 'string' && typeof item.venue === 'string'
+    && typeof item.published === 'boolean' && ['free', 'paid'].includes(item.priceKind)
+  );
+  if (!weekly.every(item => validEvent(item) && Array.isArray(item.daysOfWeek))
+    || !dated.every(item => validEvent(item) && typeof item.date === 'string')
+    || !posters.every(poster => typeof poster.id === 'string' && typeof poster.month === 'string'
+      && Array.isArray(poster.events) && poster.events.every(event => event
+        && typeof event.id === 'string' && typeof event.date === 'string'
+        && typeof event.title === 'string' && typeof event.program === 'string'))) {
+    throw new Error(invalid);
+  }
+  return {
+    ...saved,
+    weeklyEvents: [...saved.weeklyEvents.filter(item => item.locationId !== locationId), ...weekly],
+    exceptions: [...saved.exceptions.filter(item => item.locationId !== locationId), ...dated],
+    monthlyPosters: [...saved.monthlyPosters.filter(item => item.locationId !== locationId), ...posters],
+  };
+}
+
 function getApiUrl() {
   const configured = import.meta.env.VITE_SCHEDULE_API_URL?.trim();
   return configured || DEFAULT_API_URL;

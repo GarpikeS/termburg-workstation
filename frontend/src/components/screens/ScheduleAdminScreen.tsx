@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import '@/features/schedule/schedule.css';
-import { Building2, CalendarPlus, CalendarX2, Check, Copy, Download, ExternalLink, FileText, LogOut, MonitorUp, Pencil, Plus, RefreshCcw, Save, Send, Settings2, ShieldCheck, Sparkles, Trash2, Wifi, WifiOff, X } from 'lucide-react';
+import { Building2, CalendarPlus, CalendarX2, Check, Copy, Download, ExternalLink, FileText, LogOut, MonitorUp, Pencil, Plus, RefreshCcw, Save, Send, Settings2, ShieldCheck, Sparkles, Trash2, Upload, Wifi, WifiOff, X } from 'lucide-react';
 import { ScheduleError, ScheduleLoading, TermburgScheduleMark } from '@/features/schedule/SchedulePrimitives';
 import { MonthlyPosterStudio } from '@/features/schedule/MonthlyPosterStudio';
 import { DayReplacementEditor } from '@/features/schedule/DayReplacementEditor';
 import { DAY_LABELS, DAY_LABELS_SHORT, getIsoWeekday, timeToMinutes } from '@/features/schedule/scheduleTime';
 import { useSchedule } from '@/features/schedule/useSchedule';
-import { loadScheduleFromSite, loadSiteSyncSettings, publishScheduleToSite, saveSiteSyncSettings } from '@/features/schedule/scheduleRepository';
+import { loadScheduleFromSite, loadSiteSyncSettings, publishScheduleToSite, restoreScheduleDraft, saveSiteSyncSettings } from '@/features/schedule/scheduleRepository';
 import type { ScheduleData, ScheduleEditorUser, ScheduleEvent, ScheduleException, SchedulePriceKind, SiteSyncSettings } from '@/features/schedule/types';
 
 type EditorTab = 'weekly' | 'exceptions' | 'poster' | 'day';
@@ -79,7 +79,7 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
   const locationId = session.locationId;
   const isTestSession = session.isTest === true || locationId === 'test';
   const [form, setForm] = useState<EditorForm>(emptyForm);
-  const [scheduleAction, setScheduleAction] = useState<'save' | 'refresh' | null>(null);
+  const [scheduleAction, setScheduleAction] = useState<'save' | 'refresh' | 'restore' | null>(null);
   const [notice, setNotice] = useState<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const [serverInfo, setServerInfo] = useState<ScheduleServerInfo | null>(null);
   const [siteSettings, setSiteSettings] = useState<SiteSyncSettings | null>(null);
@@ -88,6 +88,7 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
   const [siteComplexCode, setSiteComplexCode] = useState('');
   const [siteToken, setSiteToken] = useState('');
   const [siteBusy, setSiteBusy] = useState(false);
+  const draftBackupInput = useRef<HTMLInputElement>(null);
   const saving = scheduleAction === 'save';
   const busy = scheduleAction !== null || siteBusy;
   const changes = useMemo(() => {
@@ -358,6 +359,22 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
     URL.revokeObjectURL(url);
   };
 
+  const restoreBackup = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file || !savedDraft || dirty || source !== 'server' || busy) return;
+    setScheduleAction('restore');
+    try {
+      setDraft(restoreScheduleDraft(await file.text(), savedDraft, locationId));
+      resetForm();
+      setNotice({ tone: 'success', text: 'Черновик восстановлен из JSON. Проверьте список изменений и сохраните расписание.' });
+    } catch (reason) {
+      setNotice({ tone: 'error', text: reason instanceof Error ? reason.message : 'Не удалось открыть JSON-копию.' });
+    } finally {
+      setScheduleAction(null);
+    }
+  };
+
   const copyTvUrl = async (url: string, label: string) => {
     if (!url) return;
     try {
@@ -470,6 +487,8 @@ export function ScheduleAdminScreen({ session, onLogout }: { session: ScheduleEd
           <div className="schedule-admin__toolbar-actions">
             {!isTestSession && locationId === '2' && <button type="button" className="schedule-admin-secondary" disabled={busy} onClick={() => void loadFromSite()}><Download size={17} />Загрузить с сайта</button>}
             <button type="button" className="schedule-admin-secondary" onClick={downloadBackup}><Download size={17} />JSON-копия</button>
+            <button type="button" className="schedule-admin-secondary" disabled={busy || dirty || source !== 'server'} onClick={() => draftBackupInput.current?.click()}><Upload size={17} />Восстановить черновик</button>
+            <input ref={draftBackupInput} type="file" accept="application/json,.json" hidden onChange={event => void restoreBackup(event)} />
             <button type="button" className="schedule-admin-secondary" disabled={busy} onClick={() => void refreshSchedule()}><RefreshCcw size={17} />Обновить</button>
             <button type="button" className="schedule-admin-secondary schedule-admin-logout" disabled={busy} onClick={() => void logout()}><LogOut size={17} />Выйти</button>
           </div>
