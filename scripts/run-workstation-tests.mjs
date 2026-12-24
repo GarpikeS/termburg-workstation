@@ -7,6 +7,7 @@ const testFiles = [
   'server/schedule-site-state.test.mjs',
   'frontend/tests/schedule-day-editor.test.mjs',
   'frontend/tests/schedule-date-overrides.test.mjs',
+  'frontend/tests/zelenogorsk-tv-promo.test.mjs',
   'server/schedule-day-replacement.test.mjs',
   'workstation/autostart.test.mjs',
   'workstation/device-profile.test.mjs',

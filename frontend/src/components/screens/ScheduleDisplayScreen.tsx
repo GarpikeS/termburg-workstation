@@ -17,11 +17,19 @@ import {
   getZonedClock,
 } from '@/features/schedule/scheduleTime';
 
-import { certificateTvPhase } from '@/features/schedule/certificateTvPhase';
-import certificatePoster from '@/assets/zelenogorsk-certificates-2026-11.jpg';
+import bannikiPoster from '@/assets/zelenogorsk-tv-banniki.jpg';
+import holidayHoursPoster from '@/assets/zelenogorsk-tv-new-year-hours-2026.jpg';
+import giftCertificatesPoster from '@/assets/zelenogorsk-tv-gift-certificates.jpg';
+import { getZelenogorskTvPromo } from '@/features/schedule/zelenogorskTvPromo';
 
 const LANDSCAPE_EVENT_LIMIT = 12;
 const PORTRAIT_EVENT_LIMIT = 9;
+
+const promoPosters = {
+  banniki: { src: bannikiPoster, alt: 'Один банник равен одному рублю' },
+  holidayHours: { src: holidayHoursPoster, alt: 'Праздничный график: 31 декабря до 18:00, 1 января с 12:00' },
+  giftCertificates: { src: giftCertificatesPoster, alt: 'Подарочные сертификаты Термбурга от 500 рублей' },
+};
 
 export function ScheduleDisplayScreen() {
   const { locationId = '1', layout } = useParams();
@@ -35,20 +43,23 @@ export function ScheduleDisplayScreen() {
   const [fullscreenSupported, setFullscreenSupported] = useState(false);
   const [fullscreenActive, setFullscreenActive] = useState(false);
   const location = data?.locations.find(item => item.id === locationId) ?? data?.locations[0];
-  const certificatePhase = certificateTvPhase(location?.id === locationId ? locationId : '', now.getTime());
-  const campaignActive = certificatePhase !== 'inactive';
-  const [certificateReady, setCertificateReady] = useState(false);
-  const showCertificate = certificatePhase === 'poster' && certificateReady;
+  const isZelenogorsk = location?.id === locationId && locationId === '2';
+  const promo = isZelenogorsk ? getZelenogorskTvPromo(locationId, now.getTime()) : null;
+  const [readyPosters, setReadyPosters] = useState<Set<string>>(() => new Set());
+  const activePoster = promo && readyPosters.has(promo) ? promoPosters[promo] : null;
 
   useEffect(() => {
-    if (!campaignActive) return;
-    const image = new Image();
-    image.onload = () => setCertificateReady(true);
-    image.src = certificatePoster;
+    if (!isZelenogorsk) return;
+    const images = Object.entries(promoPosters).map(([id, poster]) => {
+      const image = new Image();
+      image.onload = () => setReadyPosters(current => new Set(current).add(id));
+      image.src = poster.src;
+      return image;
+    });
     return () => {
-      image.onload = null;
+      for (const image of images) image.onload = null;
     };
-  }, [campaignActive]);
+  }, [isZelenogorsk]);
   const clock = location ? getZonedClock(now, location.timezone) : null;
   const items = data && location && clock ? getEventsForDate(data, location.id, clock.dateKey) : [];
   const remainingItems = clock ? getRemainingScheduleItems(items, clock.minutes) : items;
@@ -104,17 +115,12 @@ export function ScheduleDisplayScreen() {
   if (error && !data) return <ScheduleError message={error} />;
   if (!data || !location || !clock) return <ScheduleLoading />;
 
-  if (showCertificate) {
+  if (activePoster) {
     return (
       <div className="schedule-tv-stage">
         <div className={`schedule-tv-frame schedule-tv-frame--${displayLayout}`}>
-          <div className="schedule-tv-certificate">
-            <img
-              src={certificatePoster}
-              width={1024}
-              height={1536}
-              alt="Новогоднее предложение на подарочные сертификаты. С 20 по 30 ноября."
-            />
+          <div className="schedule-tv-promo">
+            <img src={activePoster.src} alt={activePoster.alt} />
           </div>
         </div>
       </div>
