@@ -449,7 +449,8 @@
   background: #171d31;
 }
 
-.schedule-tv-promo img {
+.schedule-tv-promo img,
+.schedule-tv-promo svg {
   position: absolute;
   top: 0;
   left: 0;

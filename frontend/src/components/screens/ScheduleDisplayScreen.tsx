@@ -25,11 +25,22 @@ import { getZelenogorskTvPromo } from '@/features/schedule/zelenogorskTvPromo';
 const LANDSCAPE_EVENT_LIMIT = 12;
 const PORTRAIT_EVENT_LIMIT = 9;
 
-const promoPosters = {
+type TvPromoPoster = {
+  src: string;
+  alt: string;
+  crop?: readonly [x: number, y: number, width: number, height: number];
+};
+
+const promoPosters: Record<NonNullable<ReturnType<typeof getZelenogorskTvPromo>>, TvPromoPoster> = {
   banniki: { src: bannikiPoster, alt: 'Один банник равен одному рублю' },
   holidayHours: { src: holidayHoursPoster, alt: 'Праздничный график: 31 декабря до 18:00, 1 января с 12:00' },
-  giftCertificates: { src: giftCertificatesPoster, alt: 'Подарочные сертификаты Термбурга от 500 рублей' },
+  // Four separate panels in the supplied 1212 × 1298 image, excluding the white gutters.
+  certificateCover: { src: giftCertificatesPoster, alt: 'Подарочный сертификат Термбурга', crop: [0, 0, 604, 647] },
+  certificateIntro: { src: giftCertificatesPoster, alt: 'Что такое подарочный сертификат?', crop: [611, 0, 601, 647] },
+  certificateUses: { src: giftCertificatesPoster, alt: 'На что можно потратить подарочный сертификат?', crop: [0, 652, 604, 646] },
+  certificateValue: { src: giftCertificatesPoster, alt: 'Номинал сертификатов от 500 рублей', crop: [611, 652, 601, 646] },
 };
+const promoSources = new Set(Object.values(promoPosters).map(poster => poster.src));
 
 export function ScheduleDisplayScreen() {
   const { locationId = '1', layout } = useParams();
@@ -46,14 +57,14 @@ export function ScheduleDisplayScreen() {
   const isZelenogorsk = location?.id === locationId && locationId === '2';
   const promo = isZelenogorsk ? getZelenogorskTvPromo(locationId, now.getTime()) : null;
   const [readyPosters, setReadyPosters] = useState<Set<string>>(() => new Set());
-  const activePoster = promo && readyPosters.has(promo) ? promoPosters[promo] : null;
+  const activePoster = promo ? promoPosters[promo] : null;
 
   useEffect(() => {
     if (!isZelenogorsk) return;
-    const images = Object.entries(promoPosters).map(([id, poster]) => {
+    const images = Array.from(promoSources, src => {
       const image = new Image();
-      image.onload = () => setReadyPosters(current => new Set(current).add(id));
-      image.src = poster.src;
+      image.onload = () => setReadyPosters(current => new Set(current).add(src));
+      image.src = src;
       return image;
     });
     return () => {
@@ -115,12 +126,30 @@ export function ScheduleDisplayScreen() {
   if (error && !data) return <ScheduleError message={error} />;
   if (!data || !location || !clock) return <ScheduleLoading />;
 
-  if (activePoster) {
+  if (activePoster && readyPosters.has(activePoster.src)) {
+    const crop = activePoster.crop;
     return (
       <div className="schedule-tv-stage">
         <div className={`schedule-tv-frame schedule-tv-frame--${displayLayout}`}>
           <div className="schedule-tv-promo">
-            <img src={activePoster.src} alt={activePoster.alt} />
+            {crop ? (
+              <svg role="img" aria-label={activePoster.alt} viewBox={crop.join(' ')}>
+                <defs>
+                  <clipPath id="schedule-tv-promo-crop">
+                    <rect x={crop[0]} y={crop[1]} width={crop[2]} height={crop[3]} />
+                  </clipPath>
+                </defs>
+                <image
+                  href={activePoster.src}
+                  xlinkHref={activePoster.src}
+                  width={1212}
+                  height={1298}
+                  clipPath="url(#schedule-tv-promo-crop)"
+                />
+              </svg>
+            ) : (
+              <img src={activePoster.src} alt={activePoster.alt} />
+            )}
           </div>
         </div>
       </div>

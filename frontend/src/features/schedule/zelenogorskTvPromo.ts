@@ -2,8 +2,9 @@ const startsAt = Date.parse('2026-12-24T00:00:00+07:00');
 const holidayHoursEnd = Date.parse('2027-01-02T00:00:00+07:00');
 const cycleDuration = 60_000;
 const scheduleDuration = 49_000;
-const holidayPosters = ['banniki', 'holidayHours', 'giftCertificates'] as const;
-const regularPosters = ['banniki', 'giftCertificates'] as const;
+const certificateCards = ['certificateCover', 'certificateIntro', 'certificateUses', 'certificateValue'] as const;
+const holidayPosters = ['banniki', 'holidayHours', ...certificateCards] as const;
+const regularPosters = ['banniki', ...certificateCards] as const;
 
 export function getZelenogorskTvPromo(locationId: string, timestamp: number) {
   const elapsed = timestamp - startsAt;
