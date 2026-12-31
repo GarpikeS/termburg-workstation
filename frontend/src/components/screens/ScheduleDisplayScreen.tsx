@@ -20,6 +20,11 @@ import {
 import bannikiPoster from '@/assets/zelenogorsk-tv-banniki.jpg';
 import holidayHoursPoster from '@/assets/zelenogorsk-tv-new-year-hours-2026.jpg';
 import giftCertificatesPoster from '@/assets/zelenogorsk-tv-gift-certificates.jpg';
+import hogwartsChinese from '@/assets/zelenogorsk-tv-hogwarts-chinese.png';
+import hogwartsEnglish from '@/assets/zelenogorsk-tv-hogwarts-english.png';
+import hogwartsFrenchGerman from '@/assets/zelenogorsk-tv-hogwarts-french-german.png';
+import hogwartsMathRussian from '@/assets/zelenogorsk-tv-hogwarts-math-russian.png';
+import { getHogwartsTvSlide, hogwartsTvLocationId } from '@/features/schedule/hogwartsTvSlide';
 import { getZelenogorskTvPromo } from '@/features/schedule/zelenogorskTvPromo';
 
 const LANDSCAPE_EVENT_LIMIT = 12;
@@ -30,8 +35,9 @@ type TvPromoPoster = {
   alt: string;
   crop?: readonly [x: number, y: number, width: number, height: number];
 };
+type TvPromoId = NonNullable<ReturnType<typeof getZelenogorskTvPromo> | ReturnType<typeof getHogwartsTvSlide>>;
 
-const promoPosters: Record<NonNullable<ReturnType<typeof getZelenogorskTvPromo>>, TvPromoPoster> = {
+const promoPosters: Record<TvPromoId, TvPromoPoster> = {
   banniki: { src: bannikiPoster, alt: 'Один банник равен одному рублю' },
   holidayHours: { src: holidayHoursPoster, alt: 'Праздничный график: 31 декабря до 18:00, 1 января с 12:00' },
   // Four separate panels in the supplied 1212 × 1298 image, excluding the white gutters.
@@ -39,6 +45,10 @@ const promoPosters: Record<NonNullable<ReturnType<typeof getZelenogorskTvPromo>>
   certificateIntro: { src: giftCertificatesPoster, alt: 'Что такое подарочный сертификат?', crop: [611, 0, 601, 647] },
   certificateUses: { src: giftCertificatesPoster, alt: 'На что можно потратить подарочный сертификат?', crop: [0, 652, 604, 646] },
   certificateValue: { src: giftCertificatesPoster, alt: 'Номинал сертификатов от 500 рублей', crop: [611, 652, 601, 646] },
+  english: { src: hogwartsEnglish, alt: 'Хогвартс. Английский язык' },
+  mathRussian: { src: hogwartsMathRussian, alt: 'Хогвартс. Математика и русский язык' },
+  frenchGerman: { src: hogwartsFrenchGerman, alt: 'Хогвартс. Французский и немецкий языки' },
+  chinese: { src: hogwartsChinese, alt: 'Хогвартс. Китайский язык' },
 };
 const promoSources = new Set(Object.values(promoPosters).map(poster => poster.src));
 
@@ -54,8 +64,11 @@ export function ScheduleDisplayScreen() {
   const [fullscreenSupported, setFullscreenSupported] = useState(false);
   const [fullscreenActive, setFullscreenActive] = useState(false);
   const location = data?.locations.find(item => item.id === locationId) ?? data?.locations[0];
-  const isZelenogorsk = location?.id === locationId && locationId === '2';
-  const promo = isZelenogorsk ? getZelenogorskTvPromo(locationId, now.getTime()) : null;
+  const isZelenogorsk = location?.id === locationId && locationId === hogwartsTvLocationId;
+  const timestamp = now.getTime();
+  const promo = isZelenogorsk
+    ? getHogwartsTvSlide(locationId, timestamp) ?? getZelenogorskTvPromo(locationId, timestamp)
+    : null;
   const [readyPosters, setReadyPosters] = useState<Set<string>>(() => new Set());
   const activePoster = promo ? promoPosters[promo] : null;
 
