@@ -17,11 +17,40 @@ import {
   getZonedClock,
 } from '@/features/schedule/scheduleTime';
 
-import { certificateTvPhase } from '@/features/schedule/certificateTvPhase';
-import certificatePoster from '@/assets/zelenogorsk-certificates-2026-11.jpg';
+import bannikiPoster from '@/assets/zelenogorsk-tv-banniki.jpg';
+import holidayHoursPoster from '@/assets/zelenogorsk-tv-new-year-hours-2026.jpg';
+import giftCertificatesPoster from '@/assets/zelenogorsk-tv-gift-certificates.jpg';
+import hogwartsChinese from '@/assets/zelenogorsk-tv-hogwarts-chinese.png';
+import hogwartsEnglish from '@/assets/zelenogorsk-tv-hogwarts-english.png';
+import hogwartsFrenchGerman from '@/assets/zelenogorsk-tv-hogwarts-french-german.png';
+import hogwartsMathRussian from '@/assets/zelenogorsk-tv-hogwarts-math-russian.png';
+import { getHogwartsTvSlide, hogwartsTvLocationId } from '@/features/schedule/hogwartsTvSlide';
+import { getZelenogorskTvPromo } from '@/features/schedule/zelenogorskTvPromo';
 
 const LANDSCAPE_EVENT_LIMIT = 12;
 const PORTRAIT_EVENT_LIMIT = 9;
+
+type TvPromoPoster = {
+  src: string;
+  alt: string;
+  crop?: readonly [x: number, y: number, width: number, height: number];
+};
+type TvPromoId = NonNullable<ReturnType<typeof getZelenogorskTvPromo> | ReturnType<typeof getHogwartsTvSlide>>;
+
+const promoPosters: Record<TvPromoId, TvPromoPoster> = {
+  banniki: { src: bannikiPoster, alt: 'Один банник равен одному рублю' },
+  holidayHours: { src: holidayHoursPoster, alt: 'Праздничный график: 31 декабря до 18:00, 1 января с 12:00' },
+  // Four separate panels in the supplied 1212 × 1298 image, excluding the white gutters.
+  certificateCover: { src: giftCertificatesPoster, alt: 'Подарочный сертификат Термбурга', crop: [0, 0, 604, 647] },
+  certificateIntro: { src: giftCertificatesPoster, alt: 'Что такое подарочный сертификат?', crop: [611, 0, 601, 647] },
+  certificateUses: { src: giftCertificatesPoster, alt: 'На что можно потратить подарочный сертификат?', crop: [0, 652, 604, 646] },
+  certificateValue: { src: giftCertificatesPoster, alt: 'Номинал сертификатов от 500 рублей', crop: [611, 652, 601, 646] },
+  english: { src: hogwartsEnglish, alt: 'Хогвартс. Английский язык' },
+  mathRussian: { src: hogwartsMathRussian, alt: 'Хогвартс. Математика и русский язык' },
+  frenchGerman: { src: hogwartsFrenchGerman, alt: 'Хогвартс. Французский и немецкий языки' },
+  chinese: { src: hogwartsChinese, alt: 'Хогвартс. Китайский язык' },
+};
+const promoSources = new Set(Object.values(promoPosters).map(poster => poster.src));
 
 export function ScheduleDisplayScreen() {
   const { locationId = '1', layout } = useParams();
@@ -35,20 +64,26 @@ export function ScheduleDisplayScreen() {
   const [fullscreenSupported, setFullscreenSupported] = useState(false);
   const [fullscreenActive, setFullscreenActive] = useState(false);
   const location = data?.locations.find(item => item.id === locationId) ?? data?.locations[0];
-  const certificatePhase = certificateTvPhase(location?.id === locationId ? locationId : '', now.getTime());
-  const campaignActive = certificatePhase !== 'inactive';
-  const [certificateReady, setCertificateReady] = useState(false);
-  const showCertificate = certificatePhase === 'poster' && certificateReady;
+  const isZelenogorsk = location?.id === locationId && locationId === hogwartsTvLocationId;
+  const timestamp = now.getTime();
+  const promo = isZelenogorsk
+    ? getHogwartsTvSlide(locationId, timestamp) ?? getZelenogorskTvPromo(locationId, timestamp)
+    : null;
+  const [readyPosters, setReadyPosters] = useState<Set<string>>(() => new Set());
+  const activePoster = promo ? promoPosters[promo] : null;
 
   useEffect(() => {
-    if (!campaignActive) return;
-    const image = new Image();
-    image.onload = () => setCertificateReady(true);
-    image.src = certificatePoster;
+    if (!isZelenogorsk) return;
+    const images = Array.from(promoSources, src => {
+      const image = new Image();
+      image.onload = () => setReadyPosters(current => new Set(current).add(src));
+      image.src = src;
+      return image;
+    });
     return () => {
-      image.onload = null;
+      for (const image of images) image.onload = null;
     };
-  }, [campaignActive]);
+  }, [isZelenogorsk]);
   const clock = location ? getZonedClock(now, location.timezone) : null;
   const items = data && location && clock ? getEventsForDate(data, location.id, clock.dateKey) : [];
   const remainingItems = clock ? getRemainingScheduleItems(items, clock.minutes) : items;
@@ -104,17 +139,30 @@ export function ScheduleDisplayScreen() {
   if (error && !data) return <ScheduleError message={error} />;
   if (!data || !location || !clock) return <ScheduleLoading />;
 
-  if (showCertificate) {
+  if (activePoster && readyPosters.has(activePoster.src)) {
+    const crop = activePoster.crop;
     return (
       <div className="schedule-tv-stage">
         <div className={`schedule-tv-frame schedule-tv-frame--${displayLayout}`}>
-          <div className="schedule-tv-certificate">
-            <img
-              src={certificatePoster}
-              width={1024}
-              height={1536}
-              alt="Новогоднее предложение на подарочные сертификаты. С 20 по 30 ноября."
-            />
+          <div className="schedule-tv-promo">
+            {crop ? (
+              <svg role="img" aria-label={activePoster.alt} viewBox={crop.join(' ')}>
+                <defs>
+                  <clipPath id="schedule-tv-promo-crop">
+                    <rect x={crop[0]} y={crop[1]} width={crop[2]} height={crop[3]} />
+                  </clipPath>
+                </defs>
+                <image
+                  href={activePoster.src}
+                  xlinkHref={activePoster.src}
+                  width={1212}
+                  height={1298}
+                  clipPath="url(#schedule-tv-promo-crop)"
+                />
+              </svg>
+            ) : (
+              <img src={activePoster.src} alt={activePoster.alt} />
+            )}
           </div>
         </div>
       </div>
